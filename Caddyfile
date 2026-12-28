@@ -1,0 +1,8 @@
+# Example Caddy reverse-proxy config for automatic Let's Encrypt HTTPS
+# Required for phone microphones (/remote) to access the Web Speech API.
+#
+# Replace voiceverse.yourchurch.org with your domain name pointing to this server.
+
+voiceverse.yourchurch.org {
+    reverse_proxy 127.0.0.1:4000
+}

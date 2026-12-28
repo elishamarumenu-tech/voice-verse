@@ -1,0 +1,10 @@
+node_modules/
+client/dist/
+.env
+*.log
+server/data/uploads/*
+!server/data/uploads/.gitkeep
+server/data/bibles/te*.json
+certs/
+.DS_Store
+Thumbs.db
