@@ -1,5 +1,6 @@
 /**
- * Socket.IO real-time sync handler between /control, /remote, and /display.
+ * Socket.IO real-time sync handler between /control, /voice, /remote, and /display.
+ * Now includes automatic spoken Telugu/English Bible verse text detection!
  */
 import { roomManager, normalizeRoomCode } from './roomManager.js';
 import { bibleStore } from './bibleStore.js';
@@ -34,7 +35,6 @@ export function attachSocketHandlers(io) {
 
     socket.on('verse:set', (versePayload) => {
       if (!activeRoom || !versePayload) return;
-      // Re-resolve from store when possible so both EN & TE stay aligned even after a fresh import
       let canonical = versePayload;
       if (versePayload.reference?.bookId && versePayload.reference?.chapter) {
         const refreshed = bibleStore.getVersePayload(
@@ -90,12 +90,13 @@ export function attachSocketHandlers(io) {
     });
 
     /**
-     * Handles voice utterances from /control or /remote.
-     * On high-confidence valid command or reference: updates room state (and /display).
-     * On low-confidence, ambiguous, or nonexistent reference: emits suggestions to operators
-     * and leaves /display completely unchanged.
+     * Handles voice utterances from /control, /voice, or /remote:
+     *  1. Navigation commands ("next verse", "తర్వాత వచనం", "clear")
+     *  2. Explicit references ("John 3 16", "యోహాను 3 16")
+     *  3. Automatic spoken verse text matching ("యెహోవా నా కాపరి నాకు లేమి కలుగదు")
+     * On low confidence or invalid reference: shows suggestions/alternatives and leaves /display unchanged.
      */
-    socket.on('voice:utterance', ({ transcript, confidence = 1, source = activeRole } = {}, ack) => {
+    socket.on('voice:utterance', ({ transcript, confidence = 1, source = activeRole, language = 'auto' } = {}, ack) => {
       if (!activeRoom) {
         if (typeof ack === 'function') ack({ ok: false, error: 'Not joined to a room' });
         return;
@@ -148,15 +149,49 @@ export function attachSocketHandlers(io) {
           feedback.applied = true;
           feedback.verse = payload;
           feedback.label = payload.label;
+          feedback.teLabel = payload.teLabel;
           roomManager.setLastEvent(activeRoom, feedback);
           broadcastState(activeRoom);
         } else {
           feedback.type = 'not_found';
           feedback.reason = 'Verse not available in loaded Bible data.';
         }
+      } else if (parsed.type === 'not_found' && !parsed.reference) {
+        // No explicit book/chapter reference was spoken -> try automatic SPOKEN VERSE TEXT matching!
+        const matched = bibleStore.matchSpokenVerse(transcript, { language });
+        if (matched.best) {
+          const autoApply = matched.matchType === 'exact' || (matched.matchType === 'partial' && matched.confidence >= 0.72);
+          feedback = {
+            type: autoApply ? 'verse_match' : 'ambiguous',
+            matchType: matched.matchType,
+            raw: transcript,
+            source,
+            confidence: matched.confidence,
+            applied: autoApply,
+            verse: matched.best,
+            label: matched.best.label,
+            teLabel: matched.best.teLabel,
+            reason: autoApply
+              ? `Matched ${matched.best.teLabel || matched.best.label}`
+              : `Possible match: ${matched.best.teLabel || matched.best.label} (${Math.round(matched.confidence * 100)}%). Confirm to display.`,
+            suggestions: [
+              { reference: matched.best.reference, label: matched.best.label, teLabel: matched.best.teLabel, score: matched.confidence },
+              ...matched.alternatives.map((a) => ({
+                reference: a.reference, label: a.label, teLabel: a.teLabel, score: a.score
+              }))
+            ],
+            alternatives: matched.alternatives,
+            at: Date.now()
+          };
+
+          if (autoApply) {
+            roomManager.setVerse(activeRoom, matched.best);
+            roomManager.setLastEvent(activeRoom, feedback);
+            broadcastState(activeRoom);
+          }
+        }
       }
 
-      // Broadcast voice feedback (including suggestions) to controllers & remotes
       io.to(activeRoom).emit('voice:feedback', feedback);
       if (typeof ack === 'function') ack({ ok: true, feedback });
     });

@@ -1,7 +1,10 @@
 const API_BASE = '/api';
 
 async function jsonRequest(url, options = {}) {
-  const res = await fetch(url, options);
+  const res = await fetch(url, {
+    credentials: 'include',
+    ...options
+  });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
@@ -12,8 +15,96 @@ async function jsonRequest(url, options = {}) {
   return data;
 }
 
+// ---- Auth & Profile ----
+
+export function fetchCurrentUser() {
+  return jsonRequest(`${API_BASE}/auth/me`);
+}
+
+export function registerUser({ name, email, password, remember = true }) {
+  return jsonRequest(`${API_BASE}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, email, password, remember })
+  });
+}
+
+export function loginUser({ email, password, remember = true }) {
+  return jsonRequest(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, remember })
+  });
+}
+
+export function logoutUser() {
+  return jsonRequest(`${API_BASE}/auth/logout`, { method: 'POST' });
+}
+
+export function updateUserProfile(patch) {
+  return jsonRequest(`${API_BASE}/auth/profile`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+}
+
+export function requestPasswordReset(email) {
+  return jsonRequest(`${API_BASE}/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email })
+  });
+}
+
+export function confirmPasswordReset({ token, password }) {
+  return jsonRequest(`${API_BASE}/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, password })
+  });
+}
+
+export function fetchUserSaved() {
+  return jsonRequest(`${API_BASE}/auth/saved`);
+}
+
+export function saveUserHistory(verse) {
+  return jsonRequest(`${API_BASE}/auth/saved/history`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ verse })
+  });
+}
+
+export function clearUserHistory() {
+  return jsonRequest(`${API_BASE}/auth/saved/history`, { method: 'DELETE' });
+}
+
+export function toggleUserFavourite(verse) {
+  return jsonRequest(`${API_BASE}/auth/saved/favourite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ verse })
+  });
+}
+
+// ---- Bible Data & Smart Spoken Verse Matching ----
+
 export function fetchBibles() {
   return jsonRequest(`${API_BASE}/bibles`);
+}
+
+export function fetchBibleBackups() {
+  return jsonRequest(`${API_BASE}/bibles/backups`);
+}
+
+export function triggerBibleBackup(translationId = 'te') {
+  return jsonRequest(`${API_BASE}/bibles/backup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ translationId })
+  });
 }
 
 export function fetchBooks() {
@@ -48,11 +139,19 @@ export function searchBible(query, lang = 'all', limit = 30) {
   return jsonRequest(`${API_BASE}/search?${params}`);
 }
 
-export function resolveTranscript(transcript, confidence = 1) {
+export function matchSpokenVerse(text, language = 'auto', limit = 6) {
+  return jsonRequest(`${API_BASE}/match-verse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, language, limit })
+  });
+}
+
+export function resolveTranscript(transcript, confidence = 1, language = 'auto') {
   return jsonRequest(`${API_BASE}/resolve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ transcript, confidence })
+    body: JSON.stringify({ transcript, confidence, language })
   });
 }
 

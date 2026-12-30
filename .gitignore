@@ -4,6 +4,11 @@ client/dist/
 *.log
 server/data/uploads/*
 !server/data/uploads/.gitkeep
+server/data/backups/*
+!server/data/backups/.gitkeep
+server/data/*.db
+server/data/*.db-wal
+server/data/*.db-shm
 server/data/bibles/te*.json
 certs/
 .DS_Store

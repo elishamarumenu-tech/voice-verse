@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
+import { getDb } from './db.js';
+import { attachAuth, ensureEnvAdmin, securityHeaders } from './auth.js';
 import { bibleStore } from './bibleStore.js';
+import authRoutes from './routes/auth.js';
 import bibleRoutes from './routes/bibles.js';
 import importRoutes from './routes/import.js';
 import themeRoutes from './routes/themes.js';
@@ -20,20 +23,27 @@ const UPLOADS_DIR = path.resolve(__dirname, '../data/uploads');
 const CLIENT_DIST = path.resolve(__dirname, '../../client/dist');
 
 async function start() {
+  const db = getDb();
+  ensureEnvAdmin(db);
+
   const translations = await bibleStore.loadAll();
   console.log(
-    `Loaded ${translations.length} Bible translation(s):`,
+    `Loaded ${translations.length} permanently protected Bible translation(s) from SQLite:`,
     translations.map((t) => `${t.id} (${t.bookCount} books, ${t.verseCount} verses)`).join(', ') || 'none'
   );
 
   const corsOption = CORS_ORIGIN === '*' ? true : CORS_ORIGIN.split(',');
   const app = express();
-  app.use(cors({ origin: corsOption }));
+  app.set('trust proxy', 1);
+  app.use(securityHeaders);
+  app.use(cors({ origin: corsOption, credentials: true }));
   app.use(express.json({ limit: '30mb' }));
+  app.use(attachAuth);
 
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   app.use('/uploads', express.static(UPLOADS_DIR));
 
+  app.use('/api/auth', authRoutes);
   app.use('/api', bibleRoutes);
   app.use('/api/import', importRoutes);
   app.use('/api/themes', themeRoutes);
@@ -47,7 +57,6 @@ async function start() {
     });
   }
 
-  // Optional native HTTPS when SSL_CERT_PATH & SSL_KEY_PATH are supplied
   let server;
   let protocol = 'http';
   if (process.env.SSL_CERT_PATH && process.env.SSL_KEY_PATH) {
@@ -60,7 +69,7 @@ async function start() {
   }
 
   const io = new SocketIOServer(server, {
-    cors: { origin: corsOption, methods: ['GET', 'POST'] }
+    cors: { origin: corsOption, credentials: true, methods: ['GET', 'POST'] }
   });
   attachSocketHandlers(io);
 

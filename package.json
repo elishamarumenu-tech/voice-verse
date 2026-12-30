@@ -17,7 +17,8 @@
     "test:watch": "vitest",
     "fetch:kjv": "node server/scripts/fetch-kjv.js",
     "fetch:telugu": "node server/scripts/fetch-telugu.js",
-    "import:bible": "node server/scripts/import-bible.js"
+    "import:bible": "node server/scripts/import-bible.js",
+    "create:admin": "node server/scripts/create-admin.js"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

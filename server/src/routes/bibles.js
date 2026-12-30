@@ -1,5 +1,6 @@
 import express from 'express';
 import { bibleStore } from '../bibleStore.js';
+import { requireAdmin } from '../auth.js';
 import { parseVoiceInput } from '../../../shared/parser.js';
 
 const router = express.Router();
@@ -7,6 +8,7 @@ const router = express.Router();
 router.get('/health', (_req, res) => {
   res.json({
     ok: true,
+    database: 'sqlite (immutable Bible protection enabled)',
     translations: bibleStore.listTranslations(),
     hasEnglish: bibleStore.hasLanguage('en'),
     hasTelugu: bibleStore.hasLanguage('te')
@@ -18,6 +20,39 @@ router.get('/bibles', (_req, res) => {
     translations: bibleStore.listTranslations(),
     hasEnglish: bibleStore.hasLanguage('en'),
     hasTelugu: bibleStore.hasLanguage('te')
+  });
+});
+
+// Admin-only backup endpoints
+router.get('/bibles/backups', requireAdmin, (_req, res) => {
+  res.json({ ok: true, backups: bibleStore.listBackups() });
+});
+
+router.post('/bibles/backup', requireAdmin, (req, res) => {
+  const id = String(req.body?.translationId || 'te');
+  const backup = bibleStore.createManualBackup(id, req.user.id);
+  if (!backup) {
+    return res.status(404).json({ error: `Translation "${id}" not found.` });
+  }
+  res.json({ ok: true, backup, backups: bibleStore.listBackups() });
+});
+
+// Explicitly block deletion and modification of permanently protected Bible translations
+router.delete('/bibles/:id', (_req, res) => {
+  return res.status(403).json({
+    error: 'Bible translations are permanently protected and cannot be deleted by any user.'
+  });
+});
+
+router.put('/bibles/:id', requireAdmin, (_req, res) => {
+  return res.status(403).json({
+    error: 'Use the Admin Bible Import endpoint (/api/import/commit) so an automatic backup is created first.'
+  });
+});
+
+router.patch('/bibles/:id', requireAdmin, (_req, res) => {
+  return res.status(403).json({
+    error: 'Bible content is immutable. Use /api/import/commit as Admin to safely replace with backup.'
   });
 });
 
@@ -69,7 +104,6 @@ router.get('/search', (req, res) => {
     return res.json({ mode: 'empty', query: q, results: [], parsed: null });
   }
 
-  // First try interpreting as a Bible reference (e.g. "John 3:16" or "యోహాను 3 16")
   const parsed = parseVoiceInput(q, {
     speechConfidence: 1,
     getVerseCount: (bookId, ch) => bibleStore.getVerseCount(bookId, ch)
@@ -83,22 +117,29 @@ router.get('/search', (req, res) => {
       parsed.reference.verseEnd
     );
     if (versePayload) {
-      return res.json({
-        mode: 'reference',
-        query: q,
-        parsed,
-        results: [versePayload]
-      });
+      return res.json({ mode: 'reference', query: q, parsed, results: [versePayload] });
     }
   }
 
-  // Otherwise run keyword full-text search + attach any reference suggestions
-  // Only attach fuzzy book suggestions when there are no keyword matches OR a chapter/verse was specified.
   const textResults = bibleStore.searchText(q, { lang, limit });
   const shouldIncludeParsed =
     parsed.type === 'reference' ||
     Boolean(parsed.reference?.chapter) ||
     (textResults.length === 0 && Boolean(parsed.suggestions?.length));
+
+  // If simple substring search returns nothing, fall back to intelligent verse matching
+  if (textResults.length === 0 && q.length >= 4) {
+    const smart = bibleStore.matchSpokenVerse(q, { language: lang === 'all' ? 'auto' : lang, limit });
+    const smartResults = [smart.best, ...(smart.alternatives || [])].filter(Boolean);
+    if (smartResults.length > 0) {
+      return res.json({
+        mode: 'smart',
+        query: q,
+        parsed: shouldIncludeParsed ? parsed : null,
+        results: smartResults
+      });
+    }
+  }
 
   return res.json({
     mode: textResults.length > 0 ? 'text' : (parsed.suggestions?.length ? 'suggestions' : 'empty'),
@@ -109,15 +150,35 @@ router.get('/search', (req, res) => {
 });
 
 /**
- * Resolves a voice transcript (or manual command) against loaded Bible translations.
- * Always validates chapter/verse existence; returns suggestions on low confidence or invalid ref.
+ * Automatic spoken Telugu/English Bible verse detector.
+ * Speak a verse directly (e.g. "యెహోవా నా కాపరి నాకు లేమి కలుగదు") -> returns
+ * best matching verse + alternatives with confidence scores.
+ */
+router.post('/match-verse', (req, res) => {
+  const { text, language = 'auto', limit = 6 } = req.body || {};
+  const result = bibleStore.matchSpokenVerse(String(text || ''), {
+    language: String(language || 'auto'),
+    limit: Math.min(20, Math.max(1, Number(limit) || 6))
+  });
+  res.json({ ok: true, ...result });
+});
+
+/**
+ * Smart voice resolver:
+ *  1. Checks commands ("next verse", "తర్వాత వచనం", "clear")
+ *  2. Checks explicit references ("John 3 16", "యోహాను 3 16")
+ *  3. Automatically matches spoken Telugu/English Bible verse text!
  */
 router.post('/resolve', (req, res) => {
-  const { transcript, confidence = 1 } = req.body || {};
+  const { transcript, confidence = 1, language = 'auto' } = req.body || {};
   const parsed = parseVoiceInput(transcript, {
     speechConfidence: typeof confidence === 'number' ? confidence : 1,
     getVerseCount: (bookId, ch) => bibleStore.getVerseCount(bookId, ch)
   });
+
+  if (parsed.type === 'command') {
+    return res.json(parsed);
+  }
 
   if (parsed.type === 'reference') {
     const versePayload = bibleStore.getVersePayload(
@@ -126,18 +187,32 @@ router.post('/resolve', (req, res) => {
       parsed.reference.verseStart,
       parsed.reference.verseEnd
     );
-    if (!versePayload) {
-      return res.json({
-        type: 'not_found',
-        raw: transcript,
-        reason: 'That verse is not available in the loaded Bible data.',
-        suggestions: parsed.suggestions || []
-      });
+    if (versePayload) {
+      return res.json({ ...parsed, verse: versePayload });
     }
-    return res.json({ ...parsed, verse: versePayload });
   }
 
-  return res.json(parsed);
+  // Automatic spoken verse content matching
+  const matched = bibleStore.matchSpokenVerse(transcript, { language });
+  if (matched.best) {
+    return res.json({
+      type: 'verse_match',
+      raw: transcript,
+      matchType: matched.matchType,
+      confidence: matched.confidence,
+      verse: matched.best,
+      label: matched.best.label,
+      teLabel: matched.best.teLabel,
+      alternatives: matched.alternatives
+    });
+  }
+
+  return res.json({
+    ...parsed,
+    type: parsed.type === 'ambiguous' ? 'ambiguous' : 'not_found',
+    alternatives: matched.alternatives || [],
+    reason: parsed.reason || 'No matching Bible verse was found for what was spoken.'
+  });
 });
 
 export default router;

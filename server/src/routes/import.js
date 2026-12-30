@@ -2,21 +2,19 @@ import express from 'express';
 import multer from 'multer';
 import { normalizeBibleJson } from '../importer.js';
 import { bibleStore } from '../bibleStore.js';
+import { requireAdmin } from '../auth.js';
 
 const router = express.Router();
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 30 * 1024 * 1024 } // up to 30 MB Bible JSON
+  limits: { fileSize: 30 * 1024 * 1024 }
 });
 
 function parseJsonFromReq(req) {
   if (req.file) {
     const raw = req.file.buffer.toString('utf8').replace(/^\uFEFF/, '');
-    return {
-      json: JSON.parse(raw),
-      fileName: req.file.originalname
-    };
+    return { json: JSON.parse(raw), fileName: req.file.originalname };
   }
   if (req.body && req.body.data) {
     return {
@@ -29,7 +27,8 @@ function parseJsonFromReq(req) {
   throw new Error('No JSON file provided.');
 }
 
-router.post('/preview', upload.single('file'), (req, res) => {
+// Strict RBAC: only authenticated Administrators can preview/upload/update Bible data
+router.post('/preview', requireAdmin, upload.single('file'), (req, res) => {
   try {
     const { json, fileName } = parseJsonFromReq(req);
     const language = String(req.body?.language || 'te').toLowerCase();
@@ -40,7 +39,7 @@ router.post('/preview', upload.single('file'), (req, res) => {
       id,
       language,
       name,
-      source: `ui-import (${fileName})`
+      source: `admin-import (${fileName})`
     });
 
     res.json({ ok: report.bookCount > 0 && report.verseCount > 0, report });
@@ -49,7 +48,7 @@ router.post('/preview', upload.single('file'), (req, res) => {
   }
 });
 
-router.post('/commit', upload.single('file'), async (req, res) => {
+router.post('/commit', requireAdmin, upload.single('file'), async (req, res) => {
   try {
     const { json, fileName } = parseJsonFromReq(req);
     const language = String(req.body?.language || 'te').toLowerCase();
@@ -60,7 +59,7 @@ router.post('/commit', upload.single('file'), async (req, res) => {
       id,
       language,
       name,
-      source: `ui-import (${fileName})`
+      source: `admin-import (${fileName})`
     });
 
     if (report.bookCount === 0 || report.verseCount === 0) {
@@ -71,11 +70,16 @@ router.post('/commit', upload.single('file'), async (req, res) => {
       });
     }
 
-    const savedMeta = await bibleStore.saveTranslation(bible);
+    const savedMeta = await bibleStore.saveTranslation(bible, {
+      userId: req.user.id,
+      isAdminReplace: true
+    });
+
     res.json({
       ok: true,
       translation: savedMeta,
       translations: bibleStore.listTranslations(),
+      backups: bibleStore.listBackups(),
       report
     });
   } catch (err) {

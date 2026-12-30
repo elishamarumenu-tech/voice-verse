@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  ChevronLeft, ChevronRight, Eraser, Star, Upload, BookOpenCheck,
-  AlertCircle, QrCode, Monitor, Wifi, WifiOff, Palette, Keyboard
+  ChevronLeft, ChevronRight, Eraser, Star, Upload, Lock,
+  AlertCircle, QrCode, Monitor, Wifi, WifiOff, Palette, Keyboard,
+  Sparkles, User, Sun, Moon
 } from 'lucide-react';
-import { fetchBibles, fetchBooks, fetchVerse } from '../lib/api.js';
+import { fetchBibles, fetchBooks, fetchVerse, saveUserHistory, toggleUserFavourite } from '../lib/api.js';
+import { useAuth } from '../context/AuthContext.jsx';
 import { generateRoomCode, getSavedRoom, saveRoom } from '../lib/storage.js';
 import { useRoomSync } from '../hooks/useRoomSync.js';
 import { useVoice } from '../hooks/useVoice.js';
@@ -19,6 +21,7 @@ import ThemeEditor from '../components/ThemeEditor.jsx';
 import ShortcutsModal from '../components/ShortcutsModal.jsx';
 
 export default function ControlPage() {
+  const { user, isAdmin, uiTheme, toggleUiTheme } = useAuth();
   const searchInputRef = useRef(null);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -200,20 +203,48 @@ export default function ControlPage() {
             <Monitor className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden sm:inline">Display</span>
           </button>
+          <Link
+            to="/voice"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 transition"
+            title="Open Smart Telugu Voice Assistant"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Smart Voice</span>
+          </Link>
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => setShowImport(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition"
+              title="Admin: Upload or update permanently protected Bible JSON"
+            >
+              <Upload className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden lg:inline">Admin Bible</span>
+            </button>
+          ) : (
+            <span
+              className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-emerald-500/10 border border-emerald-500/25 text-emerald-300"
+              title="Telugu Bible is permanently protected (read-only for normal users)"
+            >
+              <Lock className="w-3 h-3" />
+              Bible Locked
+            </span>
+          )}
           <button
             type="button"
-            onClick={() => setShowImport(true)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition"
+            onClick={toggleUiTheme}
+            className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-400 hover:text-zinc-100 transition"
+            title="Toggle light/dark theme"
           >
-            {biblesInfo.hasTelugu ? (
-              <BookOpenCheck className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Upload className="w-3.5 h-3.5 text-amber-400" />
-            )}
-            <span className="hidden lg:inline">
-              {biblesInfo.hasTelugu ? 'Telugu Ready' : 'Import Telugu JSON'}
-            </span>
+            {uiTheme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
+          <Link
+            to={user ? '/profile' : '/login'}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs transition"
+            title={user ? `Signed in as ${user.email}` : 'Sign in with email'}
+          >
+            <User className="w-3.5 h-3.5" />
+          </Link>
           <button
             type="button"
             onClick={() => setShowShortcuts(true)}
@@ -250,7 +281,10 @@ export default function ControlPage() {
           <ManualLookup
             books={books}
             searchInputRef={searchInputRef}
-            onSelectVerse={setVerse}
+            onSelectVerse={(v) => {
+              setVerse(v);
+              if (user && v) saveUserHistory(v).catch(() => {});
+            }}
             displayMode={displayMode}
           />
         </section>
@@ -305,7 +339,10 @@ export default function ControlPage() {
               <button
                 type="button"
                 disabled={!activeVerse || cleared}
-                onClick={() => toggleFavourite(activeVerse)}
+                onClick={() => {
+                  toggleFavourite(activeVerse);
+                  if (user && activeVerse) toggleUserFavourite(activeVerse).catch(() => {});
+                }}
                 title={isActiveFav ? 'Remove from favourites' : 'Save to favourites'}
                 className={`p-2.5 rounded-xl border transition disabled:opacity-40 ${
                   isActiveFav
@@ -332,19 +369,21 @@ export default function ControlPage() {
         </section>
       </main>
 
-      <ImportBibleModal
-        isOpen={showImport}
-        onClose={() => setShowImport(false)}
-        onImported={() => {
-          loadData();
-          if (activeVerse?.reference) {
-            const r = activeVerse.reference;
-            fetchVerse(r.bookId, r.chapter, r.verseStart, r.verseEnd)
-              .then((payload) => setVerse(payload))
-              .catch(() => {});
-          }
-        }}
-      />
+      {isAdmin && (
+        <ImportBibleModal
+          isOpen={showImport}
+          onClose={() => setShowImport(false)}
+          onImported={() => {
+            loadData();
+            if (activeVerse?.reference) {
+              const r = activeVerse.reference;
+              fetchVerse(r.bookId, r.chapter, r.verseStart, r.verseEnd)
+                .then((payload) => setVerse(payload))
+                .catch(() => {});
+            }
+          }}
+        />
+      )}
 
       <PairModal
         isOpen={showPair}
